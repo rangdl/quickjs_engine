@@ -1,0 +1,32 @@
+﻿name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-native-test:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+      - name: Pub get
+        run: flutter pub get
+      - name: Configure CMake
+        run: cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release
+      - name: Build native bridge
+        run: cmake --build native/build --config Release --parallel 8
+      - name: Analyze
+        run: flutter analyze
+      - name: Test
+        run: flutter test
