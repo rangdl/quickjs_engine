@@ -10,7 +10,16 @@ const smallStackConfig = <String, Object?>{
 };
 
 void main() {
-  test('default config stack engine evaluates JS and destroys cleanly', () {
+  test('omitted config uses built-in defaults and evaluates JS cleanly', () {
+    final id = PomeloEngine.create(pluginId: 'stack-test-omitted-config');
+    expect(id, greaterThan(0));
+    final result = PomeloEngine.invoke(id, '1 + 2');
+    expect(result.ok, isTrue, reason: result.error);
+    expect(result.value, 3);
+    PomeloEngine.destroy(id);
+  });
+
+  test('empty config map uses built-in defaults', () {
     final id = PomeloEngine.create(pluginId: 'stack-test-default', config: const {});
     expect(id, greaterThan(0));
     final result = PomeloEngine.invoke(id, '1 + 2');

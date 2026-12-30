@@ -35,9 +35,11 @@ class PomeloEngine {
   /// - `fallbackStackSize`：主栈创建失败时的回退栈大小，须小于 `stackSize` 才尝试，`0` 表示不回退（默认 8 MiB）；
   /// - `minStackSize`：显式 `stackSize` 的最小允许值，小于它直接返回 `-3`（默认 0 不额外限制）；
   /// - `memoryLimit` / `bridgePort` / `pushPort`：运行时内存上限与通信端口。
+  ///
+  /// [config] 本身也可不传（默认空表）；任何未提供的字段都由原生层使用上述默认值。
   static int create({
     required String pluginId,
-    required Map<String, Object?> config,
+    Map<String, Object?> config = const <String, Object?>{},
   }) {
     initDartApi();
     final idPtr = pluginId.toNativeUtf8();
