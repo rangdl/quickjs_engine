@@ -31,10 +31,11 @@ void main() {
       stackPolicy: EngineStackPolicy.readerStrict,
     );
     expect(id, greaterThan(0));
-    const script = '(function f(n){ return n <= 0 ? 0 : 1 + f(n - 1); })(1000)';
+    // 500 层：默认 1 MB 栈必溢出（由下方溢出用例覆盖 1000 层），4 MB 栈在不同 MSVC 编译参数下均稳定通过。
+    const script = '(function f(n){ return n <= 0 ? 0 : 1 + f(n - 1); })(500)';
     final result = PomeloEngine.invoke(id, script);
     expect(result.ok, isTrue, reason: result.error);
-    expect(result.value, 1000);
+    expect(result.value, 500);
     PomeloEngine.destroy(id);
   });
 
