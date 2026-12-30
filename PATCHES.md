@@ -1,38 +1,49 @@
-﻿# quickjs_engine 共享仓说明与栈参数文档
+# quickjs_engine 引擎补丁与参数说明
 
-本仓库是 **pomelo（音乐播放器）** 与 **pomelo-reader（柚子阅读）** 共同维护的 QuickJS-NG 引擎插件唯一来源，通过 Git submodule 挂载在两边主项目的 `packages/quickjs_engine` 目录。
+本仓库是独立的 QuickJS-NG Flutter 引擎插件（`quickjs_engine`），基于上游 `flutter_js` fork 二次开发，使用 Git submodule 分发给多个 Flutter 宿主项目共用。**插件本身不包含任何宿主项目的业务预设或项目命名配置，线程栈大小、栈余量与回退大小全部由调用方在 `PomeloEngine.create` 的 `config` 中直接传入数值。**
 
-- 包版本：`0.1.7`（内嵌 QuickJS-NG `0.14.0` + `pomelo_engine_host.cpp` + `PomeloEngine` FFI）
+- 包版本：`0.1.7`（内嵌 QuickJS-NG `0.14.0` + 原生引擎宿主 `pomelo_engine_host.cpp`）
 - 许可：MIT（见 `LICENSE`，含 flutter_js / QuickJS-NG 上游许可）
-- 历史：2026-12-28 pomelo-reader 曾整包 fork 上游 pomelo 的 `packages/quickjs_engine` 并打 1 MB 栈补丁；2026-12-30 两边重新合并为独立共享仓，原 11 处差异全部消除或参数化。
 
-## 1. 相对 flutter_js 原始上游的主要既有补丁（两项目共同保留）
+## 1. 相对 flutter_js 原始上游的既有补丁
 
-- C++ 原生引擎线程宿主 `pomelo_engine_host.cpp`：`call` / `callAsync` / `push` 信封、`JS_SetInterruptHandler` 超时打断、`memoryLimit`。
-- `lib/extensions/xhr.dart`：XHR 超时与网络错误分开回灌（`TimeoutException` → `"timeout"`）；响应按响应头 charset 解码（GBK 兜底，依赖 `charset`）。
-- `native/cxx/quickjs/quickjs.c`：Windows `update_stack_limit()` 线程栈钳制。
-- macOS CocoaPods `macos/quickjs_engine.podspec`：不链接旧的预编译 dylib，改为与 iOS 一致编译 Swift 源和 forwarder C/C++ 源码（部署目标对齐 `Package.swift` 的 `10.15`）。
+- C++ 原生引擎线程宿主 `native/cxx/pomelo_engine_host.cpp`：`call` / `callAsync` / `push` 信封、`JS_SetInterruptHandler` 超时打断、`memoryLimit`。
+- `lib/extensions/xhr.dart`：XHR 超时与网络错误分开回灌（`TimeoutException` → `"timeout"`）；响应按响应头 charset 解码（依赖 `charset`）。
+- `native/cxx/quickjs/quickjs.c`：Windows `update_stack_limit()` 线程栈钳制（注释已按参数化表述更新）。
+- 构建与测试：
+  - MSVC `/utf-8`（`native/CMakeLists.txt`、`windows/CMakeLists.txt`），避免中文 Windows CP936 下编译失败；
+  - `macos/quickjs_engine.podspec` 编译源码 forwarder 而非链接旧预编译 dylib（部署目标与 `Package.swift` 对齐为 `10.15`）；
+  - `lib/quickjs/ffi.dart` 测试库自动搜索包内 `native/build/Release` 与 `Debug` 目录；
+  - `pubspec.yaml` 设置 `publish_to: none`（通过 git submodule 分发，不发布 pub.dev）。
 
-## 2. 原生线程栈策略参数化（消除两个 App 的分叉点）
+## 2. 原生线程栈参数（纯数值，无项目预设）
 
-原 C ABI `pomelo_engine_create(const char* pluginId, const char* configJson)` 函数签名不变，通过 `configJson` 可选整型字段控制：
+C ABI `pomelo_engine_create(const char* pluginId, const char* configJson)` 函数签名不变，从 `configJson` 读取以下数值键（单位字节）：
 
-| JSON 字段 | 默认值（不传时） | 说明 |
+| JSON 键 | 未传时默认值 | 说明 |
 |---|---|---|
-| `stackSize` | `16 * 1024 * 1024`（16 MiB） | 原生线程栈字节数（仅当 `> 0` 生效） |
-| `stackMargin` | `1024 * 1024`（1 MiB） | 预留的 C++/平台栈余量字节数 |
-| `minJsStackSize` | `0`（不强制下限） | `> 0` 时 JS 最大栈设为 `max(minJsStackSize, stackSize - stackMargin)`；为 0 时保持 `stackSize > stackMargin` 才设上限的原逻辑 |
-| `minStackSize` | `0`（不额外拒绝） | `> 0` 时，显式传入的 `stackSize` 若小于该值，`pomelo_engine_create` 在创建线程前直接返回 `-3` |
-| `allowStackFallback` | `1`（允许回退） | `1`：Windows 失败且 >8MB 回退 8MB，POSIX 依次尝试 `{want, 8MB, 4MB}`；`0`：严格只按指定 `stackSize` 创建（仍设 64KB guard，绝不回退 pthread 默认小栈） |
+| `stackSize` | `16 * 1024 * 1024`（16 MiB） | 主原生线程栈大小（仅 `> 0` 时生效） |
+| `stackMargin` | `1024 * 1024`（1 MiB） | 原生帧预留余量；`stackSize > stackMargin` 时 `JS_SetMaxStackSize` 设为 `stackSize - stackMargin` |
+| `fallbackStackSize` | `8 * 1024 * 1024`（8 MiB） | 主栈创建失败时的回退栈大小；仅当其 `> 0` 且 `< stackSize` 时回退尝试一次，`0` 表示严格不回退（也绝不回退到 pthread 默认小栈） |
+| `minStackSize` | `0` | 最小允许栈大小；`> 0` 且显式传入的 `stackSize < minStackSize` 时，创建直接返回 `-3`（尚未创建线程/注册实例） |
+| `memoryLimit` / `bridgePort` / `pushPort` | `0` | 内存上限与通信端口（保持原有语义） |
 
-Dart 侧通过 `EngineStackPolicy` 传入 `PomeloEngine.create` 的可选 `stackPolicy` 参数（调用方 `config` 里的显式键优先于策略默认值）：
+调用方示例（调用方自行决定数值组合）：
 
-- **音乐播放器默认**：不传 `stackPolicy`（或显式传 `EngineStackPolicy.musicDefault`），行为与原 pomelo 完全一致。
-- **阅读器**：传 `stackPolicy: EngineStackPolicy.readerStrict`（1 MiB 默认栈、256 KiB 余量、768 KiB 默认 JS 栈上限、512 KiB 最小栈拒绝 `-3`、禁止回退）。复杂规则单源升级时照常传 `config: {'stackSize': 4 * 1024 * 1024}`（此时 JS 栈上限 3.75 MiB）。
+```dart
+// 调用方需要严格 1 MiB 栈、256 KiB 余量、禁止回退时：
+PomeloEngine.create(
+  pluginId: pluginId,
+  config: const {
+    'stackSize': 1024 * 1024,
+    'stackMargin': 256 * 1024,
+    'minStackSize': 512 * 1024,
+    'fallbackStackSize': 0,
+  },
+);
+```
 
-## 3. 构建与测试
-
-Windows 本地构建与测试（`lib/quickjs/ffi.dart` 会自动搜索包内 `native/build/Release` 与 `Debug`，无需手动设 `LIBQUICKJSC_TEST_PATH`）：
+## 3. 构建与测试（Windows）
 
 ```powershell
 flutter pub get

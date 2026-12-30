@@ -276,18 +276,15 @@ struct Engine
     std::string pluginId;
     int64_t bridgePort = 0;
     int64_t pushPort = 0;
-    // Default engine thread stack: 16 MB when host does not specify config.stackSize.
-    // Hosts can override per engine via JSON config (see EngineStackPolicy in Dart):
-    //   stackSize          - explicit native thread stack bytes
-    //   stackMargin        - reserved bytes excluded from JS stack (default 1 MiB)
-    //   minJsStackSize     - >0: JS max stack = max(minJsStackSize, stackSize - stackMargin)
-    //   minStackSize       - >0: explicit stackSize smaller than this is rejected (-3)
-    //   allowStackFallback - 0: create exactly at stackSize (no 8MB/4MB fallback); 1: allow
+    // Pure numeric thread-stack parameters (caller supplies values via JSON config):
+    //   stackSize         - native thread stack bytes (default 16 MiB)
+    //   stackMargin       - bytes reserved for native frames; JS max stack = stackSize - stackMargin (default 1 MiB)
+    //   fallbackStackSize - smaller thread stack size to retry if primary creation fails; 0 = no fallback (default 8 MiB)
+    //   minStackSize      - explicit stackSize smaller than this is rejected with -3; 0 = no extra minimum (default 0)
     size_t stackSize = 16 * 1024 * 1024;
     size_t stackMargin = 1024 * 1024;
-    size_t minJsStackSize = 0;
+    size_t fallbackStackSize = 8 * 1024 * 1024;
     size_t minStackSize = 0;
-    bool allowStackFallback = true;
     size_t memoryLimit = 0;
 
     std::mutex m;
@@ -921,14 +918,7 @@ struct Engine
             initError = "JS_NewRuntime failed";
             return;
         }
-        if (minJsStackSize > 0)
-        {
-            size_t jsStack = stackSize > stackMargin ? stackSize - stackMargin : 0;
-            if (jsStack < minJsStackSize)
-                jsStack = minJsStackSize;
-            JS_SetMaxStackSize(rt, jsStack);
-        }
-        else if (stackSize > stackMargin)
+        if (stackSize > stackMargin)
         {
             JS_SetMaxStackSize(rt, stackSize - stackMargin);
         }
@@ -1224,12 +1214,10 @@ extern "C"
         int64_t v = 0;
         if (extractInt(cfg, "stackMargin", v) && v > 0)
             engine->stackMargin = (size_t)v;
-        if (extractInt(cfg, "minJsStackSize", v) && v >= 0)
-            engine->minJsStackSize = (size_t)v;
         if (extractInt(cfg, "minStackSize", v) && v >= 0)
             engine->minStackSize = (size_t)v;
-        if (extractInt(cfg, "allowStackFallback", v))
-            engine->allowStackFallback = (v != 0);
+        if (extractInt(cfg, "fallbackStackSize", v) && v >= 0)
+            engine->fallbackStackSize = (size_t)v;
         if (extractInt(cfg, "stackSize", v))
         {
             // Engine not registered in g_engines yet; safe to return early.
@@ -1260,9 +1248,10 @@ extern "C"
         HANDLE handle = CreateThread(nullptr, stackBytes, &Engine::win32ThreadEntry,
                                      engine.get(), STACK_SIZE_PARAM_IS_A_RESERVATION,
                                      nullptr);
-        if (!handle && engine->allowStackFallback && stackBytes > 8 * 1024 * 1024)
+        if (!handle && engine->fallbackStackSize > 0 &&
+            engine->fallbackStackSize < stackBytes)
         {
-            engine->stackSize = 8 * 1024 * 1024;
+            engine->stackSize = engine->fallbackStackSize;
             handle = CreateThread(nullptr, engine->stackSize, &Engine::win32ThreadEntry,
                                   engine.get(), STACK_SIZE_PARAM_IS_A_RESERVATION,
                                   nullptr);
@@ -1275,15 +1264,12 @@ extern "C"
         }
         engine->threadHandle = handle;
 #else
-        // When allowStackFallback is false, try only want (strict per-engine stack).
-        // Never fall back to the pthread default small stack in either mode.
+        // Try primary stackSize, then optional smaller fallbackStackSize (never pthread default small stack).
         bool started = false;
-        size_t want = engine->stackSize;
-        const size_t fallbackCandidates[] = {want, 8 * 1024 * 1024, 4 * 1024 * 1024};
-        const size_t strictCandidates[] = {want};
-        const size_t *candidates =
-            engine->allowStackFallback ? fallbackCandidates : strictCandidates;
-        const size_t count = engine->allowStackFallback ? 3 : 1;
+        const size_t want = engine->stackSize;
+        size_t candidates[2] = {want, engine->fallbackStackSize};
+        const size_t count =
+            (engine->fallbackStackSize > 0 && engine->fallbackStackSize < want) ? 2 : 1;
         for (size_t ci = 0; ci < count; ++ci)
         {
             size_t stackBytes = candidates[ci];

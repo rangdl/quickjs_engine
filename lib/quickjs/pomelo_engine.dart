@@ -7,8 +7,8 @@ import 'ffi.dart' show quickjsBridgeLibrary;
 
 /// Pomelo QuickJS FFI 引擎宿主（原生大栈线程）的 Dart 绑定。
 ///
-/// 每个引擎对应一个 C++ 原生线程上的 JSRuntime/JSContext（默认 16MB 栈，可通过
-/// [EngineStackPolicy] 或 config 里的 `stackSize` 调整）。
+/// 每个引擎对应一个 C++ 原生线程上的 JSRuntime/JSContext（线程栈大小、栈余量与
+/// 回退大小均由调用方通过 [PomeloEngine.create] 的 `config` 指定）。
 /// Dart 侧通过阻塞 FFI `invoke` 执行 JS；JS 通过 Native Port 向回调服务
 /// isolate 发 `call` / `push`，回调服务用 [PomeloEngine.completeCall] 回复。
 ///
@@ -28,24 +28,20 @@ class PomeloEngine {
     _apiInitialized = true;
   }
 
-  /// 创建引擎，返回 engineId。配置字段：stackSize / memoryLimit /
-  /// bridgePort / pushPort，以及可选的栈策略字段 stackMargin / minJsStackSize /
-  /// minStackSize / allowStackFallback（0 或 1）。
+  /// 创建引擎，返回 engineId。`config` 数值字段（单位均为字节）：
   ///
-  /// 传入 [stackPolicy] 时，先把策略的默认字段并入配置，再用调用方显式给出的
-  /// [config] 覆盖（例如阅读器可用 `stackPolicy: EngineStackPolicy.readerStrict`
-  /// 并在 `config` 里传 `{'stackSize': 4MB}` 做单源大栈升级）。
+  /// - `stackSize`：原生线程栈大小（默认 16 MiB）；
+  /// - `stackMargin`：原生调用预留余量，JS 栈上限为 `stackSize - stackMargin`（默认 1 MiB）；
+  /// - `fallbackStackSize`：主栈创建失败时的回退栈大小，须小于 `stackSize` 才尝试，`0` 表示不回退（默认 8 MiB）；
+  /// - `minStackSize`：显式 `stackSize` 的最小允许值，小于它直接返回 `-3`（默认 0 不额外限制）；
+  /// - `memoryLimit` / `bridgePort` / `pushPort`：运行时内存上限与通信端口。
   static int create({
     required String pluginId,
     required Map<String, Object?> config,
-    EngineStackPolicy? stackPolicy,
   }) {
     initDartApi();
     final idPtr = pluginId.toNativeUtf8();
-    final mergedConfig = stackPolicy == null
-        ? config
-        : <String, Object?>{...stackPolicy.toConfig(), ...config};
-    final cfgPtr = jsonEncode(mergedConfig).toNativeUtf8();
+    final cfgPtr = jsonEncode(config).toNativeUtf8();
     try {
       return _pomeloEngineCreate(idPtr, cfgPtr);
     } finally {
@@ -213,50 +209,3 @@ final _InterruptDart _pomeloInterrupt = quickjsBridgeLibrary
 final _CompleteCallDart _pomeloCompleteCall = quickjsBridgeLibrary
     .lookup<NativeFunction<_CompleteCallNative>>('pomelo_complete_call')
     .asFunction();
-
-/// 原生引擎线程栈策略（JSON config 字段的语义化封装，供音乐/阅读等不同宿主共用）。
-///
-/// - [musicDefault]：与 pomelo 音乐播放器历史默认一致（默认 16 MiB 线程栈、1 MiB 余量、
-///   允许大栈回退、不强制最小栈限制）。
-/// - [readerStrict]：与 pomelo-reader 阅读器历史补丁一致（默认 1 MiB 线程栈、
-///   256 KiB 余量（默认 JS 栈上限 768 KiB）、显式 stackSize < 512 KiB 返回 -3、
-///   严格按指定栈大小创建不做 8MB/4MB 回退）。
-class EngineStackPolicy {
-  const EngineStackPolicy({
-    required this.defaultStackSize,
-    required this.stackMargin,
-    required this.minJsStackSize,
-    required this.minStackSize,
-    required this.allowStackFallback,
-  });
-
-  static const EngineStackPolicy musicDefault = EngineStackPolicy(
-    defaultStackSize: 16 * 1024 * 1024,
-    stackMargin: 1024 * 1024,
-    minJsStackSize: 0,
-    minStackSize: 0,
-    allowStackFallback: true,
-  );
-
-  static const EngineStackPolicy readerStrict = EngineStackPolicy(
-    defaultStackSize: 1024 * 1024,
-    stackMargin: 256 * 1024,
-    minJsStackSize: 256 * 1024,
-    minStackSize: 512 * 1024,
-    allowStackFallback: false,
-  );
-
-  final int defaultStackSize;
-  final int stackMargin;
-  final int minJsStackSize;
-  final int minStackSize;
-  final bool allowStackFallback;
-
-  Map<String, Object?> toConfig() => {
-        'stackSize': defaultStackSize,
-        'stackMargin': stackMargin,
-        'minJsStackSize': minJsStackSize,
-        'minStackSize': minStackSize,
-        'allowStackFallback': allowStackFallback ? 1 : 0,
-      };
-}
