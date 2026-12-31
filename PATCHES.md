@@ -16,6 +16,13 @@
   - `lib/quickjs/ffi.dart` 测试库自动搜索包内 `native/build/Release` 与 `Debug` 目录；
   - `pubspec.yaml` 设置 `publish_to: none`（通过 git submodule 分发，不发布 pub.dev）。
 
+### 1.1 Android / Windows 预编译二进制分发（Pomelo-reader 提速）
+
+- Android 默认直接使用随仓库提交的 `android/src/main/jniLibs/<abi>/libquickjs_c_bridge_plugin.so`（NDK 28.2、`c++_static`、android-21、strip-unneeded），不再在宿主构建里配置 `externalNativeBuild`（免 NDK/CMake 下载与 C++ 编译）。
+- Windows 默认链接 `windows/prebuilt/x64/quickjs_c_bridge_plugin.dll`（MSVC Release），跳过 `add_subdirectory(../native)`。
+- 修改 `native/cxx` 下 C/C++ 源码后：在子模块 Actions 手动运行 **`prebuilt-binaries`** 工作流自动重编并提交回 `main`（或本地按同参数编译替换二进制后提交）。iOS / macOS 仍保持源码 forwarder 编译不变。
+- 本地临时切回源码编译：设置环境变量 `QUICKJS_BUILD_FROM_SOURCE=1`（Android 也支持 Gradle 属性 `-PquickjsBuildFromSource=true`）；若预编译文件缺失也会自动回退源码编译。
+
 ## 2. 原生线程栈参数（纯数值，无项目预设）
 
 C ABI `pomelo_engine_create(const char* pluginId, const char* configJson)` 函数签名不变，从 `configJson` 读取以下数值键（单位字节）：

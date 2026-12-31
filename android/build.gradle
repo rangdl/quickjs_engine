@@ -28,6 +28,14 @@ allprojects {
 
 apply plugin: 'com.android.library'
 
+// Pomelo-reader patch: 默认使用随插件仓库分发的 jniLibs 预编译 .so（免 NDK/CMake 下载与 C++ 编译）。
+// 修改 C/C++ 源码后需重编预编译库，或在本地临时设环境变量 QUICKJS_BUILD_FROM_SOURCE=1
+// （或 Gradle 属性 -PquickjsBuildFromSource=true）切回源码编译。
+def prebuiltSoPresent = file('src/main/jniLibs/arm64-v8a/libquickjs_c_bridge_plugin.so').exists() &&
+        file('src/main/jniLibs/armeabi-v7a/libquickjs_c_bridge_plugin.so').exists()
+def buildFromSource = System.getenv('QUICKJS_BUILD_FROM_SOURCE') == '1' ||
+        project.findProperty('quickjsBuildFromSource') == 'true' || !prebuiltSoPresent
+
 android {
     namespace = 'io.quickjs_engine'
 
@@ -44,23 +52,27 @@ android {
 
     defaultConfig {
         minSdk = 21
-        externalNativeBuild {
-            cmake {
-                cppFlags '-std=c++17', '-DCONFIG_VERSION=\\"ng-0.14.0\\"'
-                cFlags '-std=c11', '-DCONFIG_VERSION=\\"ng-0.14.0\\"',
-                        '-Wno-unused-function', '-Wno-unused-variable',
-                        '-Wno-unused-parameter', '-Wno-unused-but-set-variable'
-                arguments '-DANDROID_STL=c++_static'
+        if (buildFromSource) {
+            externalNativeBuild {
+                cmake {
+                    cppFlags '-std=c++17', '-DCONFIG_VERSION=\\"ng-0.14.0\\"'
+                    cFlags '-std=c11', '-DCONFIG_VERSION=\\"ng-0.14.0\\"',
+                            '-Wno-unused-function', '-Wno-unused-variable',
+                            '-Wno-unused-parameter', '-Wno-unused-but-set-variable'
+                    arguments '-DANDROID_STL=c++_static'
+                }
             }
-        }
-        ndk {
-            abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'
+            ndk {
+                abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'
+            }
         }
     }
 
-    externalNativeBuild {
-        cmake {
-            path = file('../native/CMakeLists.txt')
+    if (buildFromSource) {
+        externalNativeBuild {
+            cmake {
+                path = file('../native/CMakeLists.txt')
+            }
         }
     }
 }

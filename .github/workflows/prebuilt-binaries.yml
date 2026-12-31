@@ -1,0 +1,100 @@
+name: prebuilt-binaries
+
+# 手动触发：重新编译随仓库分发的 Android (jniLibs .so) 与 Windows (prebuilt DLL) 预编译二进制，
+# 并在有变化时直接 commit 回 main（用 GITHUB_TOKEN 提交，不会级联触发其它 push workflow）。
+# 修改了 native/cxx 下的 C/C++ 源码后运行本工作流，宿主工程无需任何下载脚本或构建配置改动。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: prebuilt-binaries
+  cancel-in-progress: true
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 确保 NDK 28.2.13676358 可用
+        run: |
+          set -euo pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" >/dev/null || true
+          test -d "$ANDROID_HOME/ndk/28.2.13676358"
+
+      - name: Build Android .so (arm64-v8a, armeabi-v7a, x86_64, x86)
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK="$ANDROID_HOME/ndk/28.2.13676358"
+          STRIP="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+          for ABI in arm64-v8a armeabi-v7a x86_64 x86; do
+            cmake -G Ninja -S native -B "build/prebuilt/$ABI" \
+              -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+              -DANDROID_ABI="$ABI" \
+              -DANDROID_PLATFORM=android-21 \
+              -DANDROID_STL=c++_static \
+              -DCMAKE_BUILD_TYPE=Release
+            cmake --build "build/prebuilt/$ABI" --target quickjs_c_bridge_plugin --parallel
+            "$STRIP" --strip-unneeded -o "lib$ABI.so" "build/prebuilt/$ABI/libquickjs_c_bridge_plugin.so"
+            mkdir -p "android/src/main/jniLibs/$ABI"
+            cp "lib$ABI.so" "android/src/main/jniLibs/$ABI/libquickjs_c_bridge_plugin.so"
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-jnilibs
+          path: android/src/main/jniLibs/
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build Windows x64 DLL (MSVC Release)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S native -B build/prebuilt-win -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/prebuilt-win --config Release --target quickjs_c_bridge_plugin --parallel
+          mkdir -p windows/prebuilt/x64
+          cp build/prebuilt-win/Release/quickjs_c_bridge_plugin.dll windows/prebuilt/x64/quickjs_c_bridge_plugin.dll
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-prebuilt-dll
+          path: windows/prebuilt/x64/
+
+  commit-prebuilt:
+    needs: [build-android, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+
+      - name: Merge and push updated binaries to main
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p android/src/main/jniLibs windows/prebuilt/x64
+          cp -r artifacts/android-jnilibs/* android/src/main/jniLibs/
+          cp -r artifacts/windows-prebuilt-dll/* windows/prebuilt/x64/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add android/src/main/jniLibs windows/prebuilt
+          if git diff --cached --quiet; then
+            echo "预编译二进制无变化，无需提交"
+            exit 0
+          fi
+          git commit -m "chore(native): 更新 Android/Windows 预编译二进制"
+          git push origin HEAD:main

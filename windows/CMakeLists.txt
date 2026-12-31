@@ -5,7 +5,24 @@ project(${PROJECT_NAME} LANGUAGES CXX C)
 
 set(PLUGIN_NAME "${PROJECT_NAME}_plugin")
 
-add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../native" "${CMAKE_BINARY_DIR}/quickjs_engine_native")
+# Pomelo-reader patch: 默认链接仓库内置的预编译 quickjs_c_bridge_plugin.dll；
+# 设 QUICKJS_BUILD_FROM_SOURCE=1 或预编译文件缺失时回退源码编译。
+set(QUICKJS_PREBUILT_DLL "${CMAKE_CURRENT_SOURCE_DIR}/prebuilt/x64/quickjs_c_bridge_plugin.dll")
+set(QUICKJS_USE_PREBUILT OFF)
+if(NOT DEFINED ENV{QUICKJS_BUILD_FROM_SOURCE} OR NOT "$ENV{QUICKJS_BUILD_FROM_SOURCE}" STREQUAL "1")
+  if(EXISTS "${QUICKJS_PREBUILT_DLL}")
+    set(QUICKJS_USE_PREBUILT ON)
+  endif()
+endif()
+
+if(QUICKJS_USE_PREBUILT)
+  add_library(quickjs_c_bridge_plugin SHARED IMPORTED GLOBAL)
+  set_target_properties(quickjs_c_bridge_plugin PROPERTIES
+    IMPORTED_LOCATION "${QUICKJS_PREBUILT_DLL}"
+  )
+else()
+  add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../native" "${CMAKE_BINARY_DIR}/quickjs_engine_native")
+endif()
 
 add_library(${PLUGIN_NAME} SHARED "quickjs_engine_plugin.cpp")
 if(MSVC)
